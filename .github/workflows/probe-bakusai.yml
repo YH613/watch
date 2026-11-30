@@ -1,0 +1,32 @@
+name: Probe bakusai
+
+# 収集をクラウドへ移す前の下見。この枝に push したときだけ走る。
+# 予約サイトでは「時間切れ」の正体が 403 で、半日誤診した。
+# 同じ轍を踏まないよう、本体を作る前にここで読めるかどうかだけ確かめる。
+# 判定が済んだらこのファイルと枝は消してよい。
+on:
+  push:
+    branches: [probe-bakusai]
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Install Chromium
+        run: |
+          python -m playwright install chromium
+          python -m playwright install-deps chromium
+
+      - name: Probe
+        run: python tools/probe_bakusai.py
