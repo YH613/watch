@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.watchscope.publish</string>
+
+    <!-- 鍵は publish_phone_app.sh が ~/.watchscope/.env から読む -->
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/zsh</string>
+        <string>/Users/hoshikawayuuya/daily-todo/watchscope/scripts/publish_phone_app.sh</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/Users/hoshikawayuuya/daily-todo/watchscope</string>
+
+    <!-- 30 分ごと。新しいレスが無ければ置き直さないので空振りは安い -->
+    <key>StartInterval</key>
+    <integer>1800</integer>
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/Users/hoshikawayuuya/.watchscope/publish.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/hoshikawayuuya/.watchscope/publish.err</string>
+
+    <!-- npx（vite）を使うので node のある場所を通す -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+</dict>
+</plist>
