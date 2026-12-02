@@ -529,6 +529,10 @@ LAST_RUN_KEY = "__last_run_at__"
 GAP_ALERT_KEY = "__last_gap_alert_at__"
 # 10 分間隔の想定。これを大きく超えたら「回っていない」と見なす
 DEFAULT_ALERT_GAP_MINUTES = 60
+# この Mac の launchd から回す場合。寝れば必ず間隔が空くので、昼寝や一晩では
+# 鳴らさない。丸一日止まったときだけ知らせる（鳴りすぎる監視は読まれなくなる）
+LOCAL_RUN = os.environ.get("WATCH_LOCAL") == "1"
+LOCAL_ALERT_GAP_MINUTES = 720
 # 回っていない間ずっと鳴り続けないための間引き
 GAP_ALERT_COOLDOWN_HOURS = 12
 
@@ -572,6 +576,26 @@ def find_stale(state: dict, watched: dict[str, str], limit_minutes: float) -> li
     return sorted(stale)
 
 
+def post_webhook(webhook: str, payload: dict) -> None:
+    """Discord へ送る。起き抜けは回線が整う前なので、少し待って粘る。
+
+    Mac が目覚めた直後は DNS も TLS も安定しておらず、1 回きりの送信は
+    SSL のハンドシェイクで落ちる（2026-12-02 に実際に落ちた）。
+    通知が消えると、故障が「異常なし」と見分けられなくなる。
+    """
+    last: Exception | None = None
+    for wait in (0, 3, 10):
+        if wait:
+            time.sleep(wait)
+        try:
+            res = requests.post(webhook, json=payload, timeout=20)
+            res.raise_for_status()
+            return
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    raise last if last else RuntimeError("送信に失敗")
+
+
 def notify_health(webhook: str, state: dict, stale: list[str], dry: bool) -> None:
     """監視に穴が空いたら黙らずに知らせる。
 
@@ -602,8 +626,7 @@ def notify_health(webhook: str, state: dict, stale: list[str], dry: bool) -> Non
                         "color": 0xE57373,
                     }
                 ]
-            res = requests.post(webhook, json=payload, timeout=20)
-            res.raise_for_status()
+            post_webhook(webhook, payload)
         except Exception as exc:  # noqa: BLE001
             print(f"  健全性の通知に失敗: {exc}", file=sys.stderr)
             return
@@ -670,29 +693,31 @@ def notify_interval(
         except (TypeError, ValueError):
             pass
 
-    message = f"監視が {int(gap_minutes)} 分動いていません（10分間隔の想定）"
+    hours = gap_minutes / 60
+    span = f"{hours:.1f} 時間" if hours >= 1 else f"{int(gap_minutes)} 分"
+    if LOCAL_RUN:
+        # この Mac 自身が時計なので、動いていない＝本体が寝ていたか落ちていた。
+        # 外部 cron の話を出すと見当違いの調べ物をさせることになる
+        message = f"監視が {span} 動いていませんでした（この Mac が止まっていた間）"
+        detail = (
+            "その間の未読時間は数えないので、鳴り続けることはありません。"
+            "長く続くようなら、電源とスリープの設定を見てください。"
+        )
+    else:
+        message = f"監視が {span} 動いていません（10分間隔の想定）"
+        detail = (
+            "外部 cron からの起動が止まっている可能性があります。"
+            "cron サービスの実行履歴と、GitHub トークンの有効期限を"
+            "確認してください。"
+        )
     if dry:
         print(f"  [dry-run] 間隔の通知: {message}")
     else:
         try:
-            res = requests.post(
+            post_webhook(
                 webhook,
-                json={
-                    "content": message,
-                    "embeds": [
-                        {
-                            "description": (
-                                "外部 cron からの起動が止まっている可能性があります。"
-                                "cron サービスの実行履歴と、GitHub トークンの有効期限を"
-                                "確認してください。"
-                            ),
-                            "color": 0xE57373,
-                        }
-                    ],
-                },
-                timeout=20,
+                {"content": message, "embeds": [{"description": detail, "color": 0xE57373}]},
             )
-            res.raise_for_status()
         except Exception as exc:  # noqa: BLE001
             print(f"  間隔の通知に失敗: {exc}", file=sys.stderr)
             return
@@ -1004,7 +1029,12 @@ def main() -> int:
         webhook,
         state,
         gap_minutes,
-        float(os.environ.get("WATCH_ALERT_GAP_MINUTES", DEFAULT_ALERT_GAP_MINUTES)),
+        float(
+            os.environ.get(
+                "WATCH_ALERT_GAP_MINUTES",
+                LOCAL_ALERT_GAP_MINUTES if LOCAL_RUN else DEFAULT_ALERT_GAP_MINUTES,
+            )
+        ),
         args.dry_run,
     )
 
