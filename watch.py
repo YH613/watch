@@ -762,9 +762,16 @@ def run_collection(
     sources = []
     for s in coll.get("sources") or []:
         if isinstance(s, str):
-            sources.append({"url": s, "label": None})
+            sources.append({"url": s, "label": None, "templates": None})
         elif isinstance(s, dict) and s.get("url"):
-            sources.append({"url": s["url"], "label": s.get("label")})
+            # source 側に templates があればそちらが勝つ。
+            # 「この人のときだけ文末に印を付ける」を、コードに特別扱いを
+            # 書かずに設定だけで済ませるため
+            sources.append({
+                "url": s["url"],
+                "label": s.get("label"),
+                "templates": s.get("templates"),
+            })
 
     # 前回の続きから回す。1 周したら先頭に戻る
     cursors = state.setdefault(CURSOR_KEY, {})
@@ -846,11 +853,12 @@ def run_collection(
         # 状態が巻き戻り、同じ通知が 10 分おきに繰り返されていた
         save_state()
         if hit:
-            msg = format_message(templates, label or "", url, first)
+            msg = format_message(src.get("templates") or templates, label or "", url, first)
             if msg:
-                # 開いても何が変わったか分からない、を避ける
+                # 変わった中身は通知に載せない（人目に触れる場所なので）。
+                # 代わりにログへ出す。こちらから原因は追える
                 if reason:
-                    msg = f"{msg}\n{reason}"
+                    print(f"  変化の中身 [{label or url}]: {reason}")
                 changes.append((label or url, url, msg, first))
 
     cursors[name] = (start + checked) % len(sources) if sources else 0
