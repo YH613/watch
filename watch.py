@@ -491,6 +491,22 @@ def fetch_grow_slots(
 
 # ---------- 通知 ----------
 
+# 通知の文面だけ、設定（GitHub Secret）ではなくここに置く。
+# Secret は書き込み専用で、1 文字直すにも全文を貼り直すことになり、
+# 設定画面に入れないと手も足も出ない（2026-12-22 に実際そうなった）。
+# ここに置けば push するだけで直せる。
+# このリポジトリは公開なので文面は誰でも読めるが、
+# **誰を見ているか・どこへ送るかは設定側のまま**なので秘密は漏れない。
+# 設定側に templates があってもこちらが勝つ。
+TEMPLATE_OVERRIDES: dict[str, dict[str, str]] = {
+    "aromamore-items": {
+        "changed": "Outlookに返信があります",
+        "first_detect": "Outlookに返信があります",
+    },
+}
+
+
+
 def format_message(templates: dict, label: str, url: str, first: bool) -> str:
     tpl = templates.get("first_detect" if first else "changed")
     if not tpl:
@@ -752,6 +768,10 @@ def run_collection(
     cfg = coll.get("adapter_config") or {}
     notify_cfg = coll.get("notify") or {}
     templates = notify_cfg.get("templates") or {}
+    if name in TEMPLATE_OVERRIDES:
+        # 黙って上書きすると、設定を直したのに変わらない、で悩むことになる
+        print(f"[{name}] 文面はコード側の既定を使います")
+        templates = TEMPLATE_OVERRIDES[name]
     errors: list[str] = []
 
     skip = should_skip(coll.get("schedule") or {})
