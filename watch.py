@@ -559,24 +559,40 @@ def format_message(templates: dict, label: str, url: str, first: bool) -> str:
     return re.sub(r"[\[［(（]\s*[\]］)）]\s*", "", msg)
 
 
-def notify(webhook: str, message: str, links: list[tuple[str, str]],
-           with_links: bool = False) -> None:
-    """content はスマホのプッシュ通知に出る。
+def openable(url: str) -> str:
+    """通知に載せる URL を、スマホで開ける形に直す。
 
-    URL は既定で載せない。設定にはもともと「URL は載せない（アプリ側で
-    開くため）」と書いてあったのに、埋め込みには毎回入れていた——
-    文面だけ直して添付を見落としていた（2026-12-25 に指摘されるまで）。
-    しかも予約ページの URL は開いても目当ての時間表に着かない
-    （?page=time はブラウザ側の JS で ?page=menu に飛ばされる）。
-    開けない URL を毎回渡すくらいなら、何も渡さない方がいい。
-    どうしても要るコレクションだけ notify.links: true で明示する。
+    設定側の URL は書き換えない。URL は状態の鍵そのもので、
+    変えると全員が「初めて見つけた」扱いになり一斉に鳴る。
+
+    予約枠の 15 件は http:// のままだった。スマホでは弾かれたり
+    警告が出たりして「開けない」ことがある（2026-12-25 に指摘された）。
+    相手は https でも同じものを返すので、送るときだけ上げる。
+    """
+    if url.startswith("http://"):
+        return "https://" + url[len("http://"):]
+    return url
+
+
+def notify(webhook: str, message: str, links: list[tuple[str, str]],
+           with_links: bool = True) -> None:
+    """content はスマホのプッシュ通知に出る。URL は埋め込みへ逃がす。
+
+    埋め込みはプッシュ通知の本文には出ない。Discord を開いたときだけ見える。
+    notify.links: false を書いたコレクションでは URL を一切載せない。
+
+    なお予約ページの URL では、開いても目当ての時間表には直接着かない。
+    ?page=time はブラウザ側の JS で ?page=menu に飛ばされ、コースを
+    1 回選んで初めて時間表が出る（選んだ後の URL は元と同じ。選択は
+    React のメモリだけにあり、URL にも localStorage にも残らない。
+    2026-12-25 に実機で確認）。つまり「時間表へ直接飛ぶ URL」は作れない。
     """
     payload: dict[str, Any] = {"content": message}
     if links and with_links:
         payload["embeds"] = [
             {
                 "description": "\n".join(
-                    f"[{lab or u}]({u})" for lab, u in links
+                    f"[{lab or u}]({openable(u)})" for lab, u in links
                 )[:4000],
                 "color": EMBED_COLOR,
             }
@@ -962,7 +978,7 @@ def run_collection(
                 webhook,
                 "\n\n".join(c[2] for c in changes),
                 [(c[0], c[1]) for c in changes],
-                with_links=bool(notify_cfg.get("links")),
+                with_links=notify_cfg.get("links", True) is not False,
             )
         except Exception as exc:
             # 指紋は更新済みなので、戻さないと次回は差分なしと見なされ
