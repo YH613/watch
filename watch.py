@@ -591,8 +591,13 @@ def notify(webhook: str, message: str, links: list[tuple[str, str]],
     if links and with_links:
         payload["embeds"] = [
             {
-                "description": "\n".join(
-                    f"[{lab or u}]({openable(u)})" for lab, u in links
+                # URL は裸で置く。[名前](URL) の書き方だと、Markdown が
+                # 効かない見え方をしたときに [ ] ( ) がそのまま文字として出て、
+                # URL として機能しない（2026-12-25 に実機で指摘された）。
+                # 裸の URL なら、Markdown が効いても効かなくても必ずリンクになる。
+                "description": "\n\n".join(
+                    (f"{lab}\n{openable(u)}" if lab and lab != u else openable(u))
+                    for lab, u in links
                 )[:4000],
                 "color": EMBED_COLOR,
             }
