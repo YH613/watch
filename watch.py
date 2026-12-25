@@ -129,6 +129,25 @@ def fetch_static_html(url: str, cfg: dict) -> tuple[str, dict]:
     soup = BeautifulSoup(res.text, "html.parser")
     for tag in soup(["script", "style"]):
         tag.decompose()
+
+    # ページの一部分だけを見たいとき（adapter_config の include_selector）。
+    # 店のトップページのように、ブログや広告が同居していて全文では毎回
+    # 変わってしまう場所で使う。選択子が何も掴まなかったら例外にする——
+    # 空文字の指紋を返すと、サイトの作りが変わった日に「変化なし」が
+    # 延々と続き、故障が「異常なし」に化ける
+    include = cfg.get("include_selector")
+    if include:
+        found = soup.select(include)
+        if not found:
+            raise RuntimeError(f"include_selector '{include}' が何も掴めませんでした")
+        text = " ".join(" ".join(f.get_text(" ").split()) for f in found)
+        fingerprint = json.dumps(
+            {"v": STATIC_FP_VERSION, "body": hashlib.md5(text.encode()).hexdigest(),
+             "schedule": {}},
+            ensure_ascii=False, sort_keys=True,
+        )
+        return fingerprint, {"length": len(text), "schedule": {}, "text": text}
+
     schedule = extract_week_schedule(soup)
     for selector in (SCHEDULE_WRAP_SELECTOR, TODAY_BADGE_SELECTOR):
         for tag in soup.select(selector):
@@ -498,6 +517,30 @@ def fetch_grow_slots(
 # このリポジトリは公開なので文面は誰でも読めるが、
 # **誰を見ているか・どこへ送るかは設定側のまま**なので秘密は漏れない。
 # 設定側に templates があってもこちらが勝つ。
+# 退店などで消えた相手。設定（Secret）から消せないので、ここで落とす。
+# 残したままだと毎回 404 / 500 を踏み、それでも「確認=16/16」と表示され、
+# 故障が「異常なし」に化ける。
+#
+# **URL そのものは書かない。** このリポジトリは公開で、
+# 「誰を見ているか」は設定（Secret）側に置くという約束がある。
+# 代わりに、scheme を外して小文字にした URL の sha256 の頭 16 桁で照合する。
+# 中身は分からないまま、同じ相手かどうかだけ判定できる。
+# 足すときは print(url_key("...")) で出した値を貼ること。
+#
+# 1 件目・2 件目: 「谷」。2026-12-22 夜から商品ページ 404・予約ページ 500。
+# 店のセラピスト一覧（161名）にも居ないので退店と判断（2026-12-25）。
+DROPPED_URL_KEYS: tuple[str, ...] = (
+    "5b2c8aeda0fd8d7e",
+    "c7872f1431e555e2",
+)
+
+
+def url_key(url: str) -> str:
+    """URL を、中身の分からない短い印に変える（公開リポジトリ用）。"""
+    body = url.split("://", 1)[-1].strip().lower().rstrip("/")
+    return hashlib.sha256(body.encode()).hexdigest()[:16]
+
+
 TEMPLATE_OVERRIDES: dict[str, dict[str, str]] = {
     "aromamore-items": {
         "changed": "Outlookに返信があります",
@@ -780,7 +823,12 @@ def run_collection(
         return 0, errors
 
     sources = []
+    dropped = []
     for s in coll.get("sources") or []:
+        url_of = s if isinstance(s, str) else (s or {}).get("url") or ""
+        if url_of and url_key(url_of) in DROPPED_URL_KEYS:
+            dropped.append((s if isinstance(s, str) else s.get("label")) or url_of)
+            continue
         if isinstance(s, str):
             sources.append({"url": s, "label": None, "templates": None})
         elif isinstance(s, dict) and s.get("url"):
@@ -792,6 +840,9 @@ def run_collection(
                 "label": s.get("label"),
                 "templates": s.get("templates"),
             })
+
+    if dropped:
+        print(f"[{name}] 外した相手（退店など）: {', '.join(map(str, dropped))}")
 
     # 前回の続きから回す。1 周したら先頭に戻る
     cursors = state.setdefault(CURSOR_KEY, {})
