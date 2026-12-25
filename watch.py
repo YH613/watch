@@ -559,10 +559,20 @@ def format_message(templates: dict, label: str, url: str, first: bool) -> str:
     return re.sub(r"[\[［(（]\s*[\]］)）]\s*", "", msg)
 
 
-def notify(webhook: str, message: str, links: list[tuple[str, str]]) -> None:
-    """content はスマホのプッシュ通知に出る。URL は埋め込みへ逃がす。"""
+def notify(webhook: str, message: str, links: list[tuple[str, str]],
+           with_links: bool = False) -> None:
+    """content はスマホのプッシュ通知に出る。
+
+    URL は既定で載せない。設定にはもともと「URL は載せない（アプリ側で
+    開くため）」と書いてあったのに、埋め込みには毎回入れていた——
+    文面だけ直して添付を見落としていた（2026-12-25 に指摘されるまで）。
+    しかも予約ページの URL は開いても目当ての時間表に着かない
+    （?page=time はブラウザ側の JS で ?page=menu に飛ばされる）。
+    開けない URL を毎回渡すくらいなら、何も渡さない方がいい。
+    どうしても要るコレクションだけ notify.links: true で明示する。
+    """
     payload: dict[str, Any] = {"content": message}
-    if links:
+    if links and with_links:
         payload["embeds"] = [
             {
                 "description": "\n".join(
@@ -952,6 +962,7 @@ def run_collection(
                 webhook,
                 "\n\n".join(c[2] for c in changes),
                 [(c[0], c[1]) for c in changes],
+                with_links=bool(notify_cfg.get("links")),
             )
         except Exception as exc:
             # 指紋は更新済みなので、戻さないと次回は差分なしと見なされ
