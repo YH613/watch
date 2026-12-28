@@ -19,6 +19,7 @@ import re
 import shutil
 import sys
 import time
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -118,6 +119,67 @@ def extract_week_schedule(soup: Any) -> dict[str, str]:
                 elif date:
                     schedule[date] = text
     return schedule
+
+
+# 予約枠を持つアダプタ。◯× の動きで鳴らす／載せる仲間
+SLOT_ADAPTERS = ("playwright_grow", "api_grow")
+# 予約サイトの状態の添字: ["-", "-", "×", "△", "○", "TEL"]
+STATUS_OPEN = 4
+
+
+def fetch_api_grow(url: str, cfg: dict) -> tuple[str, dict]:
+    """予約枠を、画面ではなく予約サイトの JSON から読む。
+
+    画面を開く方式は 1 人 5〜6 秒・2.9MB かかり、描画に失敗して
+    TimeoutError になることもある。JSON なら 1 コース 3 秒・25KB で、
+    同じ時間で 2 コース（75 分・90 分）見られる（2026-12-28 に実測）。
+
+    行き先は **設定側の URL から組み立てる**。ここは公開リポジトリなので、
+    店も相手もコードには書かない。sid は空のままで通る——店の ID を
+    入れたときとバイト単位で同じ応答が返ることを確かめてある。
+
+    叩きすぎると同じ IP が 403 で絞られる（朝の秒単位の張り込みと
+    ブラウザ監視が重なった 2026-12-24 07:13〜07:15 に実際に起きた）。
+    間隔を詰めるときは必ず失敗の数を見ること。
+    """
+    parts = urllib.parse.urlparse(url)
+    staff = urllib.parse.parse_qs(parts.query).get("staff", [""])[0]
+    if not staff:
+        raise RuntimeError("URL に staff がありません")
+    root = parts.path.strip("/").split("/")[0]
+    menus = cfg.get("menus") or {}
+    if not menus:
+        raise RuntimeError("adapter_config.menus（コース番号→呼び名）が要ります")
+    days = int(cfg.get("days", 14))
+    timeout = int(cfg.get("timeout", DEFAULT_TIMEOUT))
+
+    slots: list[dict] = []
+    for menu, name in sorted(menus.items()):
+        query = urllib.parse.urlencode({
+            "sid": "", "staff_no": staff, "menu_no": menu,
+            "seldate": datetime.now().strftime("%Y/%m/%d"),
+            "coupon_no": "", "customer_no": "", "displaydaynum": days,
+        })
+        api = urllib.parse.urlunparse(
+            ("https", parts.netloc, f"/{root}/api/reserve/{staff}/status",
+             "", query, ""))
+        sales = (get_with_retry(api, timeout).json() or {}).get("sales") or {}
+        # 間合いを置く。置かずに 14 人ぶんを続けて叩いたら、65 秒・24 回目で
+        # 403 になった。3 秒空ければ 28 回・129 秒を失敗 0 で通る
+        # （2026-12-28 に実測）。詰めるときは必ず失敗の数を見ること
+        time.sleep(float(cfg.get("pace", 3)))
+        if not sales:
+            # 空の指紋を返すと、作りが変わった日に「変化なし」が延々と続く
+            raise RuntimeError(f"{name}: 枠が 1 つも入っていません（作りの変更か）")
+        for key, val in sales.items():
+            if isinstance(val, list) and val and isinstance(val[0], dict):
+                if int(val[0].get("status", -1)) == STATUS_OPEN:
+                    date, _, hhmm = key.partition(" ")
+                    slots.append({"date": date, "time": hhmm, "menu": name})
+    slots.sort(key=lambda x: (x["date"], x["time"], x["menu"]))
+    return json.dumps(slots, ensure_ascii=False, sort_keys=True), {
+        "slot_count": len(slots), "slots": slots,
+    }
 
 
 def fetch_static_html(url: str, cfg: dict) -> tuple[str, dict]:
@@ -608,7 +670,8 @@ def slot_moves(prev_fp: str | None, new_fp: str) -> str:
             return set()
         try:
             return {
-                (str(o.get("date", "?")), str(o.get("time", "?")))
+                (str(o.get("date", "?")), str(o.get("time", "?")),
+                 str(o.get("menu", "")))
                 for o in json.loads(text)
             }
         except Exception:  # noqa: BLE001
@@ -617,12 +680,16 @@ def slot_moves(prev_fp: str | None, new_fp: str) -> str:
 
     before, after = parse(prev_fp), parse(new_fp)
     lines = []
-    gained = sorted(after - before)
-    lost = sorted(before - after)
+    gained = after - before
+    lost = before - after
+    def show(items: set) -> str:
+        return " ・ ".join(
+            f"{d} {t}{(' ' + m) if m else ''}" for d, t, m in sorted(items))
+
     if gained:
-        lines.append("◯ " + " ・ ".join(f"{d} {t}" for d, t in gained))
+        lines.append("◯ " + show(gained))
     if lost:
-        lines.append("× " + " ・ ".join(f"{d} {t}" for d, t in lost))
+        lines.append("× " + show(lost))
     return "\n".join(lines)
 
 
@@ -988,6 +1055,9 @@ def run_collection(
                 if isinstance(got, Exception):
                     raise got
                 fp, meta = got
+            elif adapter == "api_grow":
+                checked += 1
+                fp, meta = fetch_api_grow(url, cfg)
             else:
                 checked += 1
                 fp, meta = fetch_static_html(url, cfg)
@@ -1004,8 +1074,8 @@ def run_collection(
         reason = ""
         if first:
             # 予約枠は初回でも空きがあれば知らせる。ページ監視は知らせない
-            hit = adapter == "playwright_grow" and meta.get("slot_count", 0) > 0
-        elif adapter == "playwright_grow":
+            hit = adapter in SLOT_ADAPTERS and meta.get("slot_count", 0) > 0
+        elif adapter in SLOT_ADAPTERS:
             hit = prev != fp and meta.get("slot_count", 1) > 0
         else:
             # 単純な差ではなく「何が変わったか」で判断する。
@@ -1029,7 +1099,7 @@ def run_collection(
                 # 予約枠は ◯× の動き（初回は、いま空いている枠が全部 ◯）。
                 # 出勤表は「日付 前 → 後」。どこが変わったか言えないだけの
                 # 理由（BODY_CHANGED）は中身が無いので載せない
-                if adapter == "playwright_grow":
+                if adapter in SLOT_ADAPTERS:
                     detail = slot_moves(prev, fp)
                 elif reason.startswith(SCHEDULE_CHANGED):
                     detail = "\n".join(
