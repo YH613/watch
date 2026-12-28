@@ -94,6 +94,10 @@ SCHEDULE_WRAP_SELECTOR = "div.weekScheduleWrap"
 TODAY_BADGE_SELECTOR = "span.todayWorkIcon"
 DATE_RE = re.compile(r"\d{1,2}/\d{1,2}")
 STATIC_FP_VERSION = 2
+# 「どこかが変わった」としか言えないときの理由。中身が無いので通知には載せない
+BODY_CHANGED = "ページの内容が変わりました"
+# 出勤表の差分につく枕。通知に載せるときは外す
+SCHEDULE_CHANGED = "出勤が変わりました: "
 
 
 def extract_week_schedule(soup: Any) -> dict[str, str]:
@@ -183,7 +187,7 @@ def static_changed(prev: str, now: str) -> tuple[bool, str]:
     if not isinstance(before, dict) or before.get("v") != STATIC_FP_VERSION:
         return False, ""
     if before.get("body") != after.get("body"):
-        return True, "ページの内容が変わりました"
+        return True, BODY_CHANGED
     old_days = before.get("schedule") or {}
     new_days = after.get("schedule") or {}
     diffs = [
@@ -192,7 +196,7 @@ def static_changed(prev: str, now: str) -> tuple[bool, str]:
         if old_days[day] != new_days[day]
     ]
     if diffs:
-        return True, "出勤が変わりました: " + " / ".join(diffs)
+        return True, SCHEDULE_CHANGED + " / ".join(diffs)
     return False, ""
 
 
@@ -614,9 +618,11 @@ def notify(webhook: str, message: str,
     """content はスマホのプッシュ通知に出る。URL は埋め込みへ逃がす。
 
     埋め込みはプッシュ通知の本文には出ない。Discord を開いたときだけ見える。
-    notify.links: false を書いたコレクションでは URL を一切載せない
-    （◯× の動きは残す）。お知らせ監視は店のトップページしか見ておらず、
-    その URL が通知に出ても用がないので false にしてある（2026-12-28）。
+    URL を載せるのは notify.links: true を書いたコレクションだけで、
+    既定は載せない。◯× の動きは links によらず必ず残す。
+    URL が役に立つのは、監視先がその人のページそのもので、開けば
+    目当てのものに着くときだけ。店のトップページを見ているお知らせ監視や、
+    出勤表の一覧では用がない（2026-12-28）。
 
     なお予約ページの URL では、開いても目当ての時間表には直接着かない。
     ?page=time はブラウザ側の JS で ?page=menu に飛ばされ、コースを
@@ -639,7 +645,8 @@ def notify(webhook: str, message: str,
             parts.append(detail)
         if with_links:
             parts.append(openable(u))
-        if parts:
+        # 札だけの行は置かない。札はプッシュ通知の本文に既に出ている
+        if detail or (with_links and parts):
             rows.append("\n".join(parts))
     if rows:
         payload["embeds"] = [
@@ -1004,11 +1011,18 @@ def run_collection(
                 # 代わりにログへ出す。こちらから原因は追える
                 if reason:
                     print(f"  変化の中身 [{label or url}]: {reason}")
-                # 予約枠だけは ◯× の動きを通知にも載せる。
-                # 初回（prev が無い）は、いま空いている枠が全部 ◯ として出る
-                detail = (
-                    slot_moves(prev, fp) if adapter == "playwright_grow" else ""
-                )
+                # 通知には「何がどう動いたか」を載せる。
+                # 予約枠は ◯× の動き（初回は、いま空いている枠が全部 ◯）。
+                # 出勤表は「日付 前 → 後」。どこが変わったか言えないだけの
+                # 理由（BODY_CHANGED）は中身が無いので載せない
+                if adapter == "playwright_grow":
+                    detail = slot_moves(prev, fp)
+                elif reason.startswith(SCHEDULE_CHANGED):
+                    detail = "\n".join(
+                        reason[len(SCHEDULE_CHANGED):].split(" / ")
+                    )
+                else:
+                    detail = ""
                 changes.append((label or url, url, msg, first, detail))
 
     cursors[name] = (start + checked) % len(sources) if sources else 0
@@ -1031,7 +1045,13 @@ def run_collection(
                 webhook,
                 "\n\n".join(c[2] for c in changes),
                 [(c[0], c[1], c[4]) for c in changes],
-                with_links=notify_cfg.get("links", True) is not False,
+                # URL を載せるのは links: true を書いたコレクションだけ。
+                # 既定は「載せない」。監視先がその人のページそのものでない
+                # かぎり、URL を送っても開く先に用がないため（2026-12-28）。
+                # 出勤表はクラウドで動いていて設定は Secret の中にあり、
+                # こちらからも書き換えられない。既定を反転させることで、
+                # Secret に手を入れずに URL を外している
+                with_links=notify_cfg.get("links", False) is True,
             )
         except Exception as exc:
             # 指紋は更新済みなので、戻さないと次回は差分なしと見なされ
