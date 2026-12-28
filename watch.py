@@ -683,8 +683,13 @@ def slot_moves(prev_fp: str | None, new_fp: str) -> str:
     gained = after - before
     lost = before - after
     def show(items: set) -> str:
+        def day(text: str) -> str:
+            # 2026-12-30 → 12/30。年は要らないし、長いと折り返して読みにくい
+            part = text.split("-")
+            return f"{int(part[1])}/{int(part[2])}" if len(part) == 3 else text
+
         return " ・ ".join(
-            f"{d} {t}{(' ' + m) if m else ''}" for d, t, m in sorted(items))
+            f"{day(d)} {t}{(' ' + m) if m else ''}" for d, t, m in sorted(items))
 
     if gained:
         lines.append("◯ " + show(gained))
