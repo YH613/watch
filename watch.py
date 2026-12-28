@@ -574,12 +574,49 @@ def openable(url: str) -> str:
     return url
 
 
-def notify(webhook: str, message: str, links: list[tuple[str, str]],
+def slot_moves(prev_fp: str | None, new_fp: str) -> str:
+    """前回と今回の空き枠を見比べて、◯× の動きを文にする。
+
+    指紋そのものが「空いている枠の一覧」なので、突き合わせれば
+    どの枠が ◯ になり、どの枠が × になったかがそのまま出る。
+    通知で見たいのはこの動きだけ、という要望による（2026-12-28）。
+
+    中身を通知に載せるのは、ここだけの例外。以前は「人目に触れる場所
+    なので中身は載せない」方針で、空いた時刻もログにしか出していなかった。
+    載るのは日付と時刻だけで、店名も URL の中身も出ない。
+    """
+    def parse(text: str | None) -> set[tuple[str, str]]:
+        if not text:
+            return set()
+        try:
+            return {
+                (str(o.get("date", "?")), str(o.get("time", "?")))
+                for o in json.loads(text)
+            }
+        except Exception:  # noqa: BLE001
+            # 指紋の形が違う（静的ページなど）ときは、黙って「動きなし」にする
+            return set()
+
+    before, after = parse(prev_fp), parse(new_fp)
+    lines = []
+    gained = sorted(after - before)
+    lost = sorted(before - after)
+    if gained:
+        lines.append("◯ " + " ・ ".join(f"{d} {t}" for d, t in gained))
+    if lost:
+        lines.append("× " + " ・ ".join(f"{d} {t}" for d, t in lost))
+    return "\n".join(lines)
+
+
+def notify(webhook: str, message: str,
+           links: list[tuple[str, str, str]],
            with_links: bool = True) -> None:
     """content はスマホのプッシュ通知に出る。URL は埋め込みへ逃がす。
 
     埋め込みはプッシュ通知の本文には出ない。Discord を開いたときだけ見える。
-    notify.links: false を書いたコレクションでは URL を一切載せない。
+    notify.links: false を書いたコレクションでは URL を一切載せない
+    （◯× の動きは残す）。お知らせ監視は店のトップページしか見ておらず、
+    その URL が通知に出ても用がないので false にしてある（2026-12-28）。
 
     なお予約ページの URL では、開いても目当ての時間表には直接着かない。
     ?page=time はブラウザ側の JS で ?page=menu に飛ばされ、コースを
@@ -588,19 +625,25 @@ def notify(webhook: str, message: str, links: list[tuple[str, str]],
     2026-12-25 に実機で確認）。つまり「時間表へ直接飛ぶ URL」は作れない。
     """
     payload: dict[str, Any] = {"content": message}
-    if links and with_links:
+    # 1 件ずつ「札 / ◯× の動き / URL」を積む。
+    # URL は裸で置く。[名前](URL) の書き方だと、Markdown が効かない
+    # 見え方をしたときに [ ] ( ) がそのまま文字として出て、URL として
+    # 機能しない（2026-12-25 に実機で指摘された）。裸の URL なら、
+    # Markdown が効いても効かなくても必ずリンクになる。
+    rows = []
+    for lab, u, detail in links:
+        parts = []
+        if lab and lab != u:
+            parts.append(lab)
+        if detail:
+            parts.append(detail)
+        if with_links:
+            parts.append(openable(u))
+        if parts:
+            rows.append("\n".join(parts))
+    if rows:
         payload["embeds"] = [
-            {
-                # URL は裸で置く。[名前](URL) の書き方だと、Markdown が
-                # 効かない見え方をしたときに [ ] ( ) がそのまま文字として出て、
-                # URL として機能しない（2026-12-25 に実機で指摘された）。
-                # 裸の URL なら、Markdown が効いても効かなくても必ずリンクになる。
-                "description": "\n\n".join(
-                    (f"{lab}\n{openable(u)}" if lab and lab != u else openable(u))
-                    for lab, u in links
-                )[:4000],
-                "color": EMBED_COLOR,
-            }
+            {"description": "\n\n".join(rows)[:4000], "color": EMBED_COLOR}
         ]
     res = requests.post(webhook, json=payload, timeout=20)
     res.raise_for_status()
@@ -961,7 +1004,12 @@ def run_collection(
                 # 代わりにログへ出す。こちらから原因は追える
                 if reason:
                     print(f"  変化の中身 [{label or url}]: {reason}")
-                changes.append((label or url, url, msg, first))
+                # 予約枠だけは ◯× の動きを通知にも載せる。
+                # 初回（prev が無い）は、いま空いている枠が全部 ◯ として出る
+                detail = (
+                    slot_moves(prev, fp) if adapter == "playwright_grow" else ""
+                )
+                changes.append((label or url, url, msg, first, detail))
 
     cursors[name] = (start + checked) % len(sources) if sources else 0
     missed = len(sources) - checked
@@ -982,13 +1030,13 @@ def run_collection(
             notify(
                 webhook,
                 "\n\n".join(c[2] for c in changes),
-                [(c[0], c[1]) for c in changes],
+                [(c[0], c[1], c[4]) for c in changes],
                 with_links=notify_cfg.get("links", True) is not False,
             )
         except Exception as exc:
             # 指紋は更新済みなので、戻さないと次回は差分なしと見なされ
             # 通知が永久に失われる
-            for _, url, _, _ in changes:
+            for _, url, _, _, _ in changes:
                 if previous.get(url) is None:
                     state.pop(url, None)
                 else:
@@ -997,8 +1045,8 @@ def run_collection(
             print(f"  通知に失敗: {exc}", file=sys.stderr)
             return 0, errors
 
-    for label, _, _, _ in changes:
-        print(f"  notify: {label}")
+    for label, _, _, _, detail in changes:
+        print(f"  notify: {label}{(' ' + detail.replace(chr(10), ' / ')) if detail else ''}")
     return len(changes), errors
 
 
