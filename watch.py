@@ -539,6 +539,20 @@ DROPPED_URL_KEYS: tuple[str, ...] = (
 )
 
 
+# 止めたコレクション。名前そのものではなく印で持つ（ここは公開リポジトリ）。
+# クラウド側の設定は Secret の中にあり、こちらからは中身が見えないし
+# 書き換えられない。設定で enabled: false にしても、Secret の写しが
+# 古ければクラウドだけ動き続けてしまう。コード側でも止めておく
+STOPPED_COLLECTION_KEYS: tuple[str, ...] = (
+    "8883967f56b1074a",
+)
+
+
+def name_key(name: str) -> str:
+    """コレクション名を、中身の分からない短い印に変える（公開リポジトリ用）。"""
+    return hashlib.sha256(name.strip().encode()).hexdigest()[:16]
+
+
 def url_key(url: str) -> str:
     """URL を、中身の分からない短い印に変える（公開リポジトリ用）。"""
     body = url.split("://", 1)[-1].strip().lower().rstrip("/")
@@ -1140,6 +1154,15 @@ def main() -> int:
     if skip:
         collections = [c for c in collections if c.get("name") not in skip]
         print(f"除外: {'/'.join(sorted(skip))}")
+
+    # 止めたものは、設定に enabled: true と書いてあっても動かさない
+    stopped = [
+        c for c in collections
+        if name_key(c.get("name") or "") in STOPPED_COLLECTION_KEYS
+    ]
+    if stopped:
+        collections = [c for c in collections if c not in stopped]
+        print(f"停止済み: {'/'.join(c.get('name') or '?' for c in stopped)}")
 
     state_path = Path(args.state)
     state = load_state(state_path)
